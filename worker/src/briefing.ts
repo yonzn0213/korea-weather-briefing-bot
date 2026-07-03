@@ -226,30 +226,28 @@ export function feelsLike(temp: number, windMs: number | null, humid: number | n
   return temp + 0.33 * e - 0.70 * windMs - 4.0;
 }
 
-// 시간별 기온+바람+습도가 모두 있는 슬롯의 체감온도 min/max. 데이터 없으면 [null, null].
-export function resolveFeelsLowHigh(w: Weather): [number | null, number | null] {
-  const winds = w.hourlyWind ?? {};
-  const humids = w.hourlyHumid ?? {};
-  const feels: number[] = [];
-  for (const [t, temp] of Object.entries(w.hourly)) {
-    if (winds[t] !== undefined && humids[t] !== undefined) {
-      feels.push(feelsLike(temp, winds[t], humids[t]));
-    }
-  }
-  if (feels.length === 0) return [null, null];
-  return [Math.min(...feels), Math.max(...feels)];
-}
-
-// 시간대별 날씨를 행으로 나눠 표시. 각 행: "HH시  기온°  이모지 라벨"
-// <pre>로 감싸 고정폭 정렬(텔레그램 HTML)을 확보한다.
+// 시간대별 날씨를 행으로 나눠 표시. 각 행: "HH시  기온°  체감 N°  이모지 라벨"
+// 체감온도는 그 슬롯에 풍속·습도가 다 있을 때만 계산한다(하나라도 있으면 열을 두고,
+// 없는 슬롯은 공백으로 자리만 맞춘다). <pre>로 감싸 고정폭 정렬(텔레그램 HTML)을 확보한다.
+// "체감 " 뒤 숫자는 3칸 우측정렬, 빈 슬롯은 같은 셀 폭(8)만큼 공백으로 채워 이모지 열을 맞춘다.
+const FEELS_PAD = "        "; // "체감 " + "NN°" 와 같은 시각 폭(8칸)
 export function formatHourly(w: Weather): string {
   const slots = HOURLY_SLOTS.filter((t) => w.hourly[t] !== undefined);
   if (slots.length === 0) return "";
+  const winds = w.hourlyWind ?? {};
+  const humids = w.hourlyHumid ?? {};
+  const feels: Record<string, number> = {};
+  for (const t of slots) {
+    if (winds[t] !== undefined && humids[t] !== undefined) feels[t] = feelsLike(w.hourly[t], winds[t], humids[t]);
+  }
+  const hasFeels = Object.keys(feels).length > 0;
   const rows = slots.map((t) => {
     const hour = String(parseInt(t.slice(0, 2), 10)).padStart(2, " ");
     const temp = `${Math.round(w.hourly[t])}°`.padStart(4, " ");
     const emo = hourEmoji(w.hourlySky[t], w.hourlyPty[t]);
-    return `${hour}시 ${temp}  ${emo}`.trimEnd();
+    if (!hasFeels) return `${hour}시 ${temp}  ${emo}`.trimEnd();
+    const feel = feels[t] !== undefined ? `체감 ${`${Math.round(feels[t])}°`.padStart(3, " ")}` : FEELS_PAD;
+    return `${hour}시 ${temp}  ${feel}  ${emo}`.trimEnd();
   });
   return "⏰ <b>시간대별</b>\n<pre>" + rows.join("\n") + "</pre>";
 }
@@ -315,17 +313,9 @@ export function buildMessage(
     const temp: string[] = [];
     if (low !== null) temp.push(`최저 ${Math.round(low)}°C`);
     if (high !== null) temp.push(`최고 ${Math.round(high)}°C`);
-    if (temp.length) {
-      let tline = "🌡 " + temp.join(" / ");
-      // 체감온도가 실제 기온과 의미 있게 다를 때만 덧붙인다(같으면 군더더기).
-      const [fLow, fHigh] = resolveFeelsLowHigh(w);
-      if (fLow !== null && fHigh !== null) {
-        const fl = Math.round(fLow), fh = Math.round(fHigh);
-        const differs = low === null || high === null || fl !== Math.round(low) || fh !== Math.round(high);
-        if (differs) tline += fl === fh ? ` (체감 ${fl}°C)` : ` (체감 ${fl}~${fh}°C)`;
-      }
-      lines.push(tline);
-    }
+    // 체감온도는 아침/한낮 편차가 커 하루 min/max로는 의미가 흐려져(예: 체감 25~35°C),
+    // 최저/최고 줄엔 넣지 않고 시간대별 표(formatHourly)에서 슬롯별로 보여준다.
+    if (temp.length) lines.push("🌡 " + temp.join(" / "));
     const hourly = formatHourly(w);
     if (hourly) lines.push(hourly);
     const clothing = clothingRange(low, high);

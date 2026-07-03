@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { dustFor, buildMessage, gradePm10, rotateByDate, parseWeatherItems, resolveLowHigh, resolveFeelsLowHigh, feelsLike, formatHourly, hourEmoji, clothingFor, clothingRange, pickLuckyColor, LUCKY_COLORS, prevAnnounce, fetchKmaItems, withRetry, fetchWeather } from "../src/briefing";
+import { dustFor, buildMessage, gradePm10, rotateByDate, parseWeatherItems, resolveLowHigh, feelsLike, formatHourly, hourEmoji, clothingFor, clothingRange, pickLuckyColor, LUCKY_COLORS, prevAnnounce, fetchKmaItems, withRetry, fetchWeather } from "../src/briefing";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -96,20 +96,6 @@ describe("feelsLike", () => {
   });
 });
 
-describe("resolveFeelsLowHigh", () => {
-  const base = { popMax: 0, rainHours: [] as [string, string][], tmn: null, tmx: null, sky: null, hourlySky: {}, hourlyPty: {} };
-  it("기온+바람+습도가 다 있는 슬롯들로 체감 min/max", () => {
-    const w = { ...base, hourly: { "0600": 0, "1500": 33 }, hourlyWind: { "0600": 6, "1500": 1 }, hourlyHumid: { "0600": 50, "1500": 70 } };
-    const [lo, hi] = resolveFeelsLowHigh(w as any);
-    expect(lo!).toBeLessThan(0);   // 새벽 추위+바람
-    expect(hi!).toBeGreaterThan(33); // 한낮 더위+습도
-  });
-  it("바람/습도 없으면 [null, null]", () => {
-    const w = { ...base, hourly: { "0600": 19 }, hourlyWind: {}, hourlyHumid: {} };
-    expect(resolveFeelsLowHigh(w as any)).toEqual([null, null]);
-  });
-});
-
 describe("resolveLowHigh", () => {
   const base = { popMax: 0, rainHours: [] as [string, string][], sky: null };
   it("TMN/TMX 있으면 그대로", () => {
@@ -170,8 +156,10 @@ describe("hourEmoji", () => {
 });
 
 describe("formatHourly", () => {
-  const W = (hourly: Record<string, number>, sky: Record<string, string> = {}, pty: Record<string, string> = {}) =>
-    ({ hourly, hourlySky: sky, hourlyPty: pty } as any);
+  const W = (
+    hourly: Record<string, number>, sky: Record<string, string> = {}, pty: Record<string, string> = {},
+    wind: Record<string, number> = {}, humid: Record<string, number> = {},
+  ) => ({ hourly, hourlySky: sky, hourlyPty: pty, hourlyWind: wind, hourlyHumid: humid } as any);
 
   it("시간별로 행을 나누고 기온을 반올림해 표시", () => {
     const s = formatHourly(W({ "0600": 18.4, "0900": 21, "1200": 25, "1500": 26, "1800": 23, "2100": 20, "0700": 19 }));
@@ -186,6 +174,23 @@ describe("formatHourly", () => {
     const s = formatHourly(W({ "0600": 19, "1500": 26 }, { "0600": "1", "1500": "4" }, { "1500": "1" }));
     expect(s).toContain("☀️"); // 0600 맑음
     expect(s).toContain("🌧"); // 1500 비(PTY 우선)
+  });
+  it("풍속·습도 있는 슬롯은 체감온도를 슬롯별로 표시", () => {
+    // 한낮 더위+습도 → 체감이 기온보다 높게 나와야 한다
+    const s = formatHourly(W({ "1200": 31 }, {}, {}, { "1200": 1 }, { "1200": 70 }));
+    expect(s).toContain("체감");
+    const feel = Math.round(feelsLike(31, 1, 70));
+    expect(feel).toBeGreaterThan(31);
+    expect(s).toContain(`체감 ${feel}°`);
+  });
+  it("풍속·습도가 하나도 없으면 체감 열 없이 기존 형식", () => {
+    const s = formatHourly(W({ "0600": 19, "1500": 26 }));
+    expect(s).not.toContain("체감");
+  });
+  it("일부 슬롯만 풍속·습도가 있으면 그 슬롯만 체감 표시", () => {
+    const s = formatHourly(W({ "0600": 19, "1500": 26 }, {}, {}, { "1500": 1 }, { "1500": 70 }));
+    expect(s).toContain("체감"); // 1500만 체감
+    expect((s.match(/체감/g) ?? []).length).toBe(1); // 0600은 데이터 없어 미표시
   });
   it("기온 슬롯이 하나도 없으면 빈 문자열", () => {
     expect(formatHourly(W({ "0700": 19 }))).toBe("");
